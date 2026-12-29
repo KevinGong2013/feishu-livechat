@@ -6,9 +6,9 @@ import (
 	"github.com/larksuite/oapi-sdk-go/v3/scene/registration"
 )
 
-// Scopes and Events are what the bridge needs from the app. None of them
-// is a sensitive scope: the bot only receives messages that @ it, so it
-// never needs to read the whole group.
+// Scopes, Events and Callbacks are what the bridge needs from the app.
+// None of the scopes is sensitive: the bot only receives messages that @
+// it, so it never needs to read the whole group.
 var (
 	Scopes = []string{
 		"im:message",                       // 获取与发送单聊、群组消息
@@ -20,6 +20,9 @@ var (
 	Events = []string{
 		"im.message.receive_v1",  // 接收消息
 		"im.message.recalled_v1", // 消息被撤回
+	}
+	Callbacks = []string{
+		"card.action.trigger", // 卡片回传交互（AI 自动回复卡片上的撤回 / 暂停）
 	}
 )
 
@@ -63,8 +66,9 @@ func RegisterApp(ctx context.Context, o RegisterOptions) (Registration, error) {
 		CreateOnly: true,
 		AppPreset:  &registration.AppPreset{Name: o.Name, Desc: o.Description},
 		Addons: &registration.AppAddons{
-			Scopes: registration.AppAddonsScopes{Tenant: Scopes},
-			Events: registration.AppAddonsEvents{Items: registration.AppAddonsEventItems{Tenant: Events}},
+			Scopes:    registration.AppAddonsScopes{Tenant: Scopes},
+			Events:    registration.AppAddonsEvents{Items: registration.AppAddonsEventItems{Tenant: Events}},
+			Callbacks: registration.AppAddonsCallbacks{Items: Callbacks},
 		},
 		OnQRCode: func(info *registration.QRCodeInfo) {
 			if o.OnURL != nil {

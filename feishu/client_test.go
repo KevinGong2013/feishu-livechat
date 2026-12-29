@@ -10,9 +10,21 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
 
 	livechat "github.com/KevinGong2013/feishu-livechat"
 )
+
+func cardEvent(chatID, messageID string, value map[string]any) *callback.CardActionTriggerEvent {
+	return &callback.CardActionTriggerEvent{
+		Event: &callback.CardActionTriggerRequest{
+			Action:  &callback.CallBackAction{Value: value, Tag: "button"},
+			Context: &callback.Context{OpenChatID: chatID, OpenMessageID: messageID},
+		},
+	}
+}
 
 func TestReadEmojiDefault(t *testing.T) {
 	c, err := New(Config{AppID: "cli", AppSecret: "sec"})
@@ -152,5 +164,122 @@ func TestReactAndAck(t *testing.T) {
 		if hit != want[i] {
 			t.Fatalf("reaction %d = %+v, want %+v", i, hit, want[i])
 		}
+	}
+}
+
+func TestPostAndUpdateAIReplyCard(t *testing.T) {
+	var mu sync.Mutex
+	var posted, patched string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/auth/v3/tenant_access_token/internal"):
+			_, _ = io.WriteString(w, `{"code":0,"msg":"ok","tenant_access_token":"t-1","expire":7200}`)
+		case strings.Contains(r.URL.Path, "/reply") && r.Method == http.MethodPost:
+			raw, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			posted = string(raw)
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"code":0,"msg":"ok","data":{"message_id":"om_ai_card"}}`)
+		case strings.Contains(r.URL.Path, "/messages/om_ai_card") && r.Method == http.MethodPatch:
+			raw, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			patched = string(raw)
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"code":0,"msg":"ok","data":{}}`)
+		default:
+			t.Errorf("unexpected call %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := New(Config{AppID: "cli", AppSecret: "sec", ChatID: "oc_group", OpenBaseURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := c.PostAIReplyCard(context.Background(), livechat.Topic{RootMessageID: "om_root"}, livechat.AIReplyCard{
+		ConversationID: "conv-1",
+		Text:           "自动回复",
+	}, "dedupe")
+	if err != nil || id != "om_ai_card" {
+		t.Fatalf("post card: %s %v", id, err)
+	}
+	mu.Lock()
+	if !strings.Contains(posted, "AI 自动回复") || !strings.Contains(posted, "interactive") {
+		t.Fatalf("posted body: %s", posted)
+	}
+	mu.Unlock()
+
+	if err := c.UpdateAIReplyCard(context.Background(), "om_ai_card", livechat.AIReplyCard{
+		ConversationID: "conv-1",
+		Text:           "自动回复",
+		Recalled:       true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(patched, "已撤回") {
+		t.Fatalf("patched body: %s", patched)
+	}
+}
+
+type cardSink struct {
+	nopSink
+	last livechat.CardAction
+	res  *livechat.CardActionResult
+	err  error
+}
+
+func (s *cardSink) HandleCardAction(_ context.Context, a livechat.CardAction) (*livechat.CardActionResult, error) {
+	s.last = a
+	return s.res, s.err
+}
+
+func TestHandleCardActionUpdatesCard(t *testing.T) {
+	patched := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/auth/v3/tenant_access_token/internal"):
+			_, _ = io.WriteString(w, `{"code":0,"msg":"ok","tenant_access_token":"t-1","expire":7200}`)
+		case r.Method == http.MethodPatch:
+			select {
+			case patched <- struct{}{}:
+			default:
+			}
+			_, _ = io.WriteString(w, `{"code":0,"msg":"ok","data":{}}`)
+		default:
+			_, _ = io.WriteString(w, `{"code":0,"msg":"ok","data":{}}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c, err := New(Config{AppID: "cli", AppSecret: "sec", ChatID: "oc_group", OpenBaseURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := &cardSink{res: &livechat.CardActionResult{ConversationID: "conv-1", Text: "hello", Recalled: true}}
+	resp := c.handleCardAction(context.Background(), sink, cardEvent("oc_group", "om_ai", map[string]any{
+		"action": "recall", "conversation_id": "conv-1",
+	}))
+	if sink.last.Action != "recall" || sink.last.RemoteID != "om_ai" {
+		t.Fatalf("action: %+v", sink.last)
+	}
+	if resp == nil || resp.Card == nil || resp.Card.Type != "raw" {
+		t.Fatalf("response: %+v", resp)
+	}
+	raw, _ := json.Marshal(resp.Card.Data)
+	if !strings.Contains(string(raw), "已撤回") {
+		t.Fatalf("updated card: %s", raw)
+	}
+
+	if c.handleCardAction(context.Background(), sink, cardEvent("oc_other", "om_ai", map[string]any{"action": "recall"})) != nil {
+		t.Fatal("other chat must be ignored")
+	}
+	select {
+	case <-patched:
+	case <-time.After(2 * time.Second):
+		t.Fatal("card was not patched")
 	}
 }

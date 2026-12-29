@@ -181,7 +181,11 @@ func serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	bridge, err := livechat.New(livechat.Config{Store: store, Blobs: blobs, Backend: fc, Logger: log})
+	onUser, err := webhookConfig(log)
+	if err != nil {
+		return err
+	}
+	bridge, err := livechat.New(livechat.Config{Store: store, Blobs: blobs, Backend: fc, Logger: log, OnUserMessage: onUser})
 	if err != nil {
 		return err
 	}
@@ -198,6 +202,10 @@ func serve(ctx context.Context) error {
 	})
 	mux := http.NewServeMux()
 	mux.Handle("/api/", cors(api, env("LIVECHAT_ALLOWED_ORIGINS", "")))
+	mux.Handle("/bot/", bridge.BotHandler(livechat.BotHandlerOptions{
+		BasePath: "/bot",
+		Token:    env("LIVECHAT_BOT_TOKEN", ""),
+	}))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 	if env("LIVECHAT_DEMO", "") == "1" {
 		sub, _ := fs.Sub(demoFS, "demo")

@@ -112,6 +112,11 @@ func TestInit(t *testing.T) {
 			t.Errorf("event %s not requested: %s", e, addons)
 		}
 	}
+	for _, cb := range feishu.Callbacks {
+		if !strings.Contains(addons, `"`+cb+`"`) {
+			t.Errorf("callback %s not requested: %s", cb, addons)
+		}
+	}
 
 	// The group is a 话题 group with the creator in it.
 	body, _ := chatBody.Load().(string)

@@ -25,16 +25,17 @@ import (
 
 // fakeBackend is an in-memory topic group.
 type fakeBackend struct {
-	mu         sync.Mutex
-	group      string
-	down       bool // no app connected
-	n          int
-	created    []livechat.User
-	posts      map[string][]string // root → posted texts / "[image]"
-	gone       map[string]bool     // roots deleted in the group
-	noThreadID bool
-	images     map[string][]byte // agent image key → bytes
-	acks       map[string]bool   // remote id → ok
+	mu          sync.Mutex
+	group       string
+	down        bool // no app connected
+	n           int
+	created     []livechat.User
+	posts       map[string][]string // root → posted texts / "[image]"
+	gone        map[string]bool     // roots deleted in the group
+	noThreadID  bool
+	images      map[string][]byte // agent image key → bytes
+	acks        map[string]bool   // remote id → ok
+	cardUpdates map[string]livechat.AIReplyCard
 }
 
 func newFakeBackend() *fakeBackend {
@@ -83,6 +84,20 @@ func (f *fakeBackend) PostText(_ context.Context, t livechat.Topic, text, _ stri
 
 func (f *fakeBackend) PostImage(_ context.Context, t livechat.Topic, _ []byte, _ string) (string, error) {
 	return f.post(t, "[image]")
+}
+
+func (f *fakeBackend) PostAIReplyCard(_ context.Context, t livechat.Topic, card livechat.AIReplyCard, _ string) (string, error) {
+	return f.post(t, "[ai] "+card.Text)
+}
+
+func (f *fakeBackend) UpdateAIReplyCard(_ context.Context, remoteID string, card livechat.AIReplyCard) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.cardUpdates == nil {
+		f.cardUpdates = map[string]livechat.AIReplyCard{}
+	}
+	f.cardUpdates[remoteID] = card
+	return nil
 }
 
 func (f *fakeBackend) TopicGone(_ context.Context, t livechat.Topic) (bool, error) {

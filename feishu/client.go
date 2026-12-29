@@ -8,7 +8,9 @@
 // (im:message.group_at_msg:readonly), 获取与上传图片或文件资源 (im:resource),
 // and for setup 获取与更新群组信息 (im:chat). Subscribe to the events
 // 接收消息 (im.message.receive_v1) and 消息被撤回 (im.message.recalled_v1)
-// with 使用长连接接收事件.
+// with 使用长连接接收事件. Also subscribe to the callback
+// card.action.trigger (卡片回传交互) on the same long connection so the
+// 「AI 自动回复」 card buttons work.
 package feishu
 
 import (
@@ -68,6 +70,7 @@ type Client struct {
 
 var _ livechat.Backend = (*Client)(nil)
 var _ livechat.Reactor = (*Client)(nil)
+var _ livechat.AICardPoster = (*Client)(nil)
 
 // New returns a Client. Call Init (or Listen, which calls it) before
 // handling events.
@@ -284,6 +287,34 @@ func (c *Client) React(ctx context.Context, remoteID, emoji string) error {
 			return fmt.Errorf("feishu: add reaction %s: %s (code %d): %w", emoji, resp.CodeError.Msg, resp.CodeError.Code, livechat.ErrMessageGone)
 		}
 		return apiErr("add reaction "+emoji, resp.CodeError)
+	}
+	return nil
+}
+
+// PostAIReplyCard posts the 「AI 自动回复」 interactive card into the topic.
+func (c *Client) PostAIReplyCard(ctx context.Context, t livechat.Topic, card livechat.AIReplyCard, dedupeKey string) (string, error) {
+	raw, err := AIReplyCardJSON(card)
+	if err != nil {
+		return "", err
+	}
+	return c.reply(ctx, t, larkim.MsgTypeInteractive, string(raw), dedupeKey)
+}
+
+// UpdateAIReplyCard replaces an already posted AI card in place.
+func (c *Client) UpdateAIReplyCard(ctx context.Context, remoteID string, card livechat.AIReplyCard) error {
+	raw, err := AIReplyCardJSON(card)
+	if err != nil {
+		return err
+	}
+	resp, err := c.api.Im.Message.Patch(ctx, larkim.NewPatchMessageReqBuilder().
+		MessageId(remoteID).
+		Body(larkim.NewPatchMessageReqBodyBuilder().Content(string(raw)).Build()).
+		Build())
+	if err != nil {
+		return err
+	}
+	if !resp.Success() {
+		return apiErr("update AI card", resp.CodeError)
 	}
 	return nil
 }

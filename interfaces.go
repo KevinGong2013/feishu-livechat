@@ -57,6 +57,20 @@ type Store interface {
 	CountUnread(ctx context.Context, conversationID string) (int, error)
 }
 
+// AIPauseStore is an optional Store capability. When the store implements
+// it, a human @bot reply, the AI card's pause button, and Bridge.SetAIPaused
+// can stop or resume auto-reply for one conversation. sqlstore.Store
+// implements it. Hosts whose Store does not are treated as never paused.
+type AIPauseStore interface {
+	SetAIPaused(ctx context.Context, conversationID string, paused bool) error
+}
+
+// RemoteMessageStore is an optional Store capability used by AI card
+// actions to load the message a Feishu card belongs to.
+type RemoteMessageStore interface {
+	MessageByRemoteID(ctx context.Context, remoteID string) (*Message, error)
+}
+
 // BlobStore keeps the images exchanged in chats. Keys look like
 // "<conversation id>/<message id>-<n>.<ext>".
 type BlobStore interface {
@@ -90,6 +104,24 @@ type Backend interface {
 	FetchImage(ctx context.Context, remoteID, imageKey string) ([]byte, error)
 	// Ack marks an agent's message as forwarded (ok) or not (!ok).
 	Ack(ctx context.Context, remoteID string, ok bool) error
+}
+
+// AIReplyCard is the 「AI 自动回复」 interactive card posted into a topic.
+type AIReplyCard struct {
+	ConversationID string
+	Text           string
+	AIPaused       bool
+	Recalled       bool
+}
+
+// AICardPoster is an optional Backend capability. When the backend
+// implements it, Bridge.SendAgentText posts an interactive card titled
+// 「AI 自动回复」 and card actions can update that card in place. Package
+// feishu's Client and Runtime implement it. A backend that does not gets
+// a plain text post instead.
+type AICardPoster interface {
+	PostAIReplyCard(ctx context.Context, topic Topic, card AIReplyCard, dedupeKey string) (string, error)
+	UpdateAIReplyCard(ctx context.Context, remoteID string, card AIReplyCard) error
 }
 
 // Reactor is an optional Backend capability. When the backend implements

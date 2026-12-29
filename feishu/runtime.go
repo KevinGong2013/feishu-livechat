@@ -45,6 +45,7 @@ type Runtime struct {
 var _ livechat.Backend = (*Runtime)(nil)
 var _ livechat.Availability = (*Runtime)(nil)
 var _ livechat.Reactor = (*Runtime)(nil)
+var _ livechat.AICardPoster = (*Runtime)(nil)
 
 // RuntimeConfig configures a Runtime.
 type RuntimeConfig struct {
@@ -240,6 +241,22 @@ func (r *Runtime) FetchImage(ctx context.Context, remoteID, imageKey string) ([]
 		return nil, err
 	}
 	return c.FetchImage(ctx, remoteID, imageKey)
+}
+
+func (r *Runtime) PostAIReplyCard(ctx context.Context, t livechat.Topic, card livechat.AIReplyCard, dedupeKey string) (string, error) {
+	c, err := r.current()
+	if err != nil {
+		return "", err
+	}
+	return c.PostAIReplyCard(ctx, t, card, dedupeKey)
+}
+
+func (r *Runtime) UpdateAIReplyCard(ctx context.Context, remoteID string, card livechat.AIReplyCard) error {
+	c, err := r.current()
+	if err != nil {
+		return err
+	}
+	return c.UpdateAIReplyCard(ctx, remoteID, card)
 }
 
 func (r *Runtime) Ack(ctx context.Context, remoteID string, ok bool) error {

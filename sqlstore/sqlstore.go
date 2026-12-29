@@ -40,6 +40,8 @@ type Store struct {
 }
 
 var _ livechat.Store = (*Store)(nil)
+var _ livechat.AIPauseStore = (*Store)(nil)
+var _ livechat.RemoteMessageStore = (*Store)(nil)
 
 // New wraps db. It does not touch the schema; see Migrate.
 func New(db *sql.DB, d Dialect) *Store {
@@ -174,13 +176,14 @@ func (s *Store) q(query string) string {
 	return b.String()
 }
 
-const convColumns = `id, user_id, user_name, topic_group, root_message_id, thread_id, last_message_at, last_sender, user_read_id, created_at`
+const convColumns = `id, user_id, user_name, topic_group, root_message_id, thread_id, last_message_at, last_sender, user_read_id, ai_paused, created_at`
 
 func scanConversation(row interface{ Scan(...any) error }) (*livechat.Conversation, error) {
 	var c livechat.Conversation
 	var lastAt, createdAt int64
 	var lastSender string
-	err := row.Scan(&c.ID, &c.UserID, &c.UserName, &c.TopicGroup, &c.RootMessageID, &c.ThreadID, &lastAt, &lastSender, &c.UserReadID, &createdAt)
+	var aiPaused int
+	err := row.Scan(&c.ID, &c.UserID, &c.UserName, &c.TopicGroup, &c.RootMessageID, &c.ThreadID, &lastAt, &lastSender, &c.UserReadID, &aiPaused, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, livechat.ErrNotFound
 	}
@@ -191,8 +194,33 @@ func scanConversation(row interface{ Scan(...any) error }) (*livechat.Conversati
 		c.LastMessageAt = time.UnixMilli(lastAt).UTC()
 	}
 	c.LastSender = livechat.Sender(lastSender)
+	c.AIPaused = aiPaused != 0
 	c.CreatedAt = time.UnixMilli(createdAt).UTC()
 	return &c, nil
+}
+
+// SetAIPaused records whether AI auto-reply is paused for the conversation.
+func (s *Store) SetAIPaused(ctx context.Context, conversationID string, paused bool) error {
+	res, err := s.db.ExecContext(ctx, s.q(`UPDATE livechat_conversations SET ai_paused = ? WHERE id = ?`), boolInt(paused), conversationID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return livechat.ErrNotFound
+	}
+	return nil
+}
+
+// MessageByRemoteID returns the message stored with remoteID.
+func (s *Store) MessageByRemoteID(ctx context.Context, remoteID string) (*livechat.Message, error) {
+	if remoteID == "" {
+		return nil, livechat.ErrNotFound
+	}
+	return scanMessage(s.db.QueryRowContext(ctx, s.q(`SELECT `+msgColumns+` FROM livechat_messages WHERE remote_id = ?`), remoteID))
 }
 
 func (s *Store) EnsureConversation(ctx context.Context, userID, userName string) (*livechat.Conversation, error) {
