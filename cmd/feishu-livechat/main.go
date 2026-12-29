@@ -8,18 +8,19 @@
 //	feishu-livechat token -user u1 -name 张三  mint a user token for testing
 //
 // Configuration is read from the environment, falling back to
-// feishu-livechat.env (or the file LIVECHAT_ENV_FILE names); see README.md.
+// feishu-livechat.env (or the file LIVECHAT_ENV_FILE names) and then
+// config.json written by the /admin setup wizard; see README.md. serve
+// starts even when Feishu or JWT settings are missing so /admin can
+// complete initialization.
 package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"embed"
 	"errors"
 	"flag"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -32,9 +33,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 
-	livechat "github.com/KevinGong2013/feishu-livechat"
 	"github.com/KevinGong2013/feishu-livechat/feishu"
-	"github.com/KevinGong2013/feishu-livechat/localblob"
 	"github.com/KevinGong2013/feishu-livechat/sqlstore"
 )
 
@@ -61,6 +60,15 @@ func main() {
 		if err := loadEnvFile(env("LIVECHAT_ENV_FILE", defaultEnvFile)); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
 			os.Exit(1)
+		}
+		// serve reads config.json itself so file values are not mistaken
+		// for process environment. setup/token still accept the file as a
+		// fallback when the matching env var is unset.
+		if os.Args[1] != "serve" {
+			if err := applyEnvFallback(); err != nil {
+				fmt.Fprintln(os.Stderr, "error:", err)
+				os.Exit(1)
+			}
 		}
 	}
 
@@ -155,76 +163,29 @@ func setup(ctx context.Context, args []string) error {
 
 func serve(ctx context.Context) error {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	if err := mustEnv("FEISHU_APP_ID", "FEISHU_APP_SECRET", "FEISHU_CHAT_ID", "LIVECHAT_JWT_SECRET"); err != nil {
-		return err
-	}
-	secret := []byte(env("LIVECHAT_JWT_SECRET", ""))
-	if len(secret) < 32 {
-		return errors.New("LIVECHAT_JWT_SECRET must be at least 32 bytes")
-	}
-	dataDir := env("LIVECHAT_DATA_DIR", "./data")
-
-	db, dialect, err := openDB(dataDir)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	store := sqlstore.New(db, dialect)
-	if err := store.Migrate(ctx); err != nil {
-		return fmt.Errorf("migrate: %w", err)
-	}
-	blobs, err := localblob.New(filepath.Join(dataDir, "images"))
-	if err != nil {
-		return err
-	}
-	fc, err := feishuClient(env("FEISHU_CHAT_ID", ""), log)
-	if err != nil {
-		return err
-	}
-	onUser, err := webhookConfig(log)
-	if err != nil {
-		return err
-	}
-	bridge, err := livechat.New(livechat.Config{Store: store, Blobs: blobs, Backend: fc, Logger: log, OnUserMessage: onUser})
-	if err != nil {
-		return err
-	}
-
-	// Derive the image URL key from the JWT secret, so links survive
-	// restarts and work across instances without another setting.
-	signing := sha256.Sum256(append([]byte("feishu-livechat image urls\n"), secret...))
-	api := bridge.Handler(livechat.HandlerOptions{
-		BasePath:       "/api",
-		SigningKey:     signing[:],
-		Authenticate:   jwtAuthenticator(secret),
-		AgentName:      store.AgentNames("客服 %02d"),
-		AllowedOrigins: splitOrigins(env("LIVECHAT_ALLOWED_ORIGINS", "")),
+	s, err := newServer(ctx, serverOptions{
+		dataDir: dataDir(),
+		log:     log,
+		demo:    env("LIVECHAT_DEMO", "") == "1",
 	})
-	mux := http.NewServeMux()
-	mux.Handle("/api/", cors(api, env("LIVECHAT_ALLOWED_ORIGINS", "")))
-	mux.Handle("/bot/", bridge.BotHandler(livechat.BotHandlerOptions{
-		BasePath: "/bot",
-		Token:    env("LIVECHAT_BOT_TOKEN", ""),
-	}))
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
-	if env("LIVECHAT_DEMO", "") == "1" {
-		sub, _ := fs.Sub(demoFS, "demo")
-		mux.Handle("GET /", http.FileServerFS(sub))
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+
+	if !s.effCfg.configured() {
+		log.Info("livechat is not fully configured; open /admin to complete setup")
 	}
 
 	srv := &http.Server{
 		Addr:              env("LISTEN_ADDR", ":8080"),
-		Handler:           mux,
+		Handler:           s,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	errc := make(chan error, 2)
+	errc := make(chan error, 1)
 	go func() {
 		log.Info("listening", "addr", srv.Addr)
 		errc <- srv.ListenAndServe()
-	}()
-	go func() {
-		log.Info("connecting to 飞书 (long connection)")
-		errc <- fc.Listen(ctx, bridge)
 	}()
 
 	select {

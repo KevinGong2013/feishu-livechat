@@ -6,6 +6,12 @@ import (
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 )
 
+// Chat is a group the bot belongs to.
+type Chat struct {
+	ChatID string `json:"chat_id"`
+	Name   string `json:"name"`
+}
+
 // CreateTopicGroup creates a private group in 话题 mode with the bot as its
 // owner — which is what lets the bot @所有人 on every root card — adds the
 // given members (open_ids) and returns its chat id. Other agents join
@@ -31,6 +37,39 @@ func (c *Client) CreateTopicGroup(ctx context.Context, name, description string,
 		return "", apiErr("create group", resp.CodeError)
 	}
 	return deref(resp.Data.ChatId), nil
+}
+
+// ListChats returns the groups the bot is in, for picking an existing
+// 话题群 during setup.
+func (c *Client) ListChats(ctx context.Context) ([]Chat, error) {
+	var out []Chat
+	pageToken := ""
+	for {
+		b := larkim.NewListChatReqBuilder().PageSize(100)
+		if pageToken != "" {
+			b.PageToken(pageToken)
+		}
+		resp, err := c.api.Im.Chat.List(ctx, b.Build())
+		if err != nil {
+			return nil, err
+		}
+		if !resp.Success() {
+			return nil, apiErr("list groups", resp.CodeError)
+		}
+		if resp.Data != nil {
+			for _, item := range resp.Data.Items {
+				if item == nil {
+					continue
+				}
+				out = append(out, Chat{ChatID: deref(item.ChatId), Name: deref(item.Name)})
+			}
+			if resp.Data.HasMore != nil && *resp.Data.HasMore && resp.Data.PageToken != nil {
+				pageToken = *resp.Data.PageToken
+				continue
+			}
+		}
+		return out, nil
+	}
 }
 
 // ShareLink returns a link agents open to join the group. validity is
