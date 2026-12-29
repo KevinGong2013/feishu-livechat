@@ -56,6 +56,54 @@ func TestRootCardMentionsAllAndEscapesUserInput(t *testing.T) {
 	}
 }
 
+func TestAIReplyCardJSON(t *testing.T) {
+	raw, err := AIReplyCardJSON(livechat.AIReplyCard{ConversationID: "conv-1", Text: `<at id=all></at> hi`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	if !strings.Contains(s, `"AI 自动回复"`) || !strings.Contains(s, "撤回") || !strings.Contains(s, "暂停本会话 AI") {
+		t.Fatalf("card missing title or buttons: %s", s)
+	}
+	if strings.Contains(s, `"lark_md"`) {
+		t.Fatalf("AI text must be plain_text: %s", s)
+	}
+	var card struct {
+		Elements []map[string]any `json:"elements"`
+	}
+	if err := json.Unmarshal(raw, &card); err != nil {
+		t.Fatal(err)
+	}
+	text := card.Elements[0]["text"].(map[string]any)
+	if text["tag"] != "plain_text" || text["content"] != `<at id=all></at> hi` {
+		t.Fatalf("reply text: %v", text)
+	}
+
+	paused, err := AIReplyCardJSON(livechat.AIReplyCard{ConversationID: "conv-1", Text: "hi", AIPaused: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(paused), "恢复本会话 AI") || strings.Contains(string(paused), "暂停本会话 AI") {
+		t.Fatalf("paused card: %s", paused)
+	}
+
+	recalled, err := AIReplyCardJSON(livechat.AIReplyCard{ConversationID: "conv-1", Text: "hi", Recalled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(recalled), `"撤回"`) || !strings.Contains(string(recalled), "已撤回") {
+		t.Fatalf("recalled card: %s", recalled)
+	}
+
+	action, conv, ok := ParseAICardAction(map[string]any{"action": "recall", "conversation_id": "conv-1"})
+	if !ok || action != "recall" || conv != "conv-1" {
+		t.Fatalf("parse recall: %s %s %v", action, conv, ok)
+	}
+	if _, _, ok := ParseAICardAction(map[string]any{"action": "other"}); ok {
+		t.Fatal("unknown action must be ignored")
+	}
+}
+
 func TestPostContentIsLiteralLines(t *testing.T) {
 	raw, err := postContent("第一行\n<at user_id=\"all\"></at>")
 	if err != nil {

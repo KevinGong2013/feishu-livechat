@@ -2,12 +2,14 @@ package feishu
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"time"
 
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
+	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
 
@@ -72,6 +74,9 @@ func (c *Client) Listen(ctx context.Context, sink Sink) error {
 				}
 			})
 			return nil
+		}).
+		OnP2CardActionTrigger(func(ctx context.Context, ev *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
+			return c.handleCardAction(ctx, sink, ev), nil
 		})
 
 	opts := []larkws.ClientOption{
@@ -131,6 +136,75 @@ func (c *Client) agentMessage(ev *larkim.P2MessageReceiveV1) (livechat.AgentMess
 		am.AgentID = deref(sender.SenderId.OpenId)
 	}
 	return am, true
+}
+
+// cardActionTimeout stays under 飞书's 3s callback deadline.
+const cardActionTimeout = 2500 * time.Millisecond
+
+func (c *Client) handleCardAction(ctx context.Context, sink Sink, ev *callback.CardActionTriggerEvent) *callback.CardActionTriggerResponse {
+	if ev == nil || ev.Event == nil || ev.Event.Action == nil {
+		return nil
+	}
+	if ev.Event.Context != nil && ev.Event.Context.OpenChatID != "" && ev.Event.Context.OpenChatID != c.cfg.ChatID {
+		return nil
+	}
+	action, convID, ok := ParseAICardAction(ev.Event.Action.Value)
+	if !ok {
+		return nil
+	}
+	actor, ok := sink.(livechat.CardActor)
+	if !ok {
+		c.log.Warn("feishu: card action ignored, sink cannot handle AI cards")
+		return nil
+	}
+	remoteID := ""
+	if ev.Event.Context != nil {
+		remoteID = ev.Event.Context.OpenMessageID
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, cardActionTimeout)
+	defer cancel()
+	result, err := actor.HandleCardAction(ctx, livechat.CardAction{
+		RemoteID:       remoteID,
+		Action:         action,
+		ConversationID: convID,
+	})
+	if err != nil {
+		c.log.Error("feishu: card action", "action", action, "message", remoteID, "err", err)
+		return &callback.CardActionTriggerResponse{
+			Toast: &callback.Toast{Type: "error", Content: "操作失败"},
+		}
+	}
+	card := livechat.AIReplyCard{
+		ConversationID: result.ConversationID,
+		Text:           result.Text,
+		AIPaused:       result.AIPaused,
+		Recalled:       result.Recalled,
+	}
+	raw, err := AIReplyCardJSON(card)
+	if err != nil {
+		c.log.Error("feishu: render AI card", "err", err)
+		return nil
+	}
+	var data any
+	if err := json.Unmarshal(raw, &data); err != nil {
+		c.log.Error("feishu: decode AI card", "err", err)
+		return nil
+	}
+	if remoteID != "" {
+		go func() {
+			pctx, pcancel := context.WithTimeout(context.Background(), handleTimeout)
+			defer pcancel()
+			if err := c.UpdateAIReplyCard(pctx, remoteID, card); err != nil {
+				c.log.Warn("feishu: patch AI card", "message", remoteID, "err", err)
+			}
+		}()
+	}
+	return &callback.CardActionTriggerResponse{
+		Card: &callback.Card{Type: "raw", Data: data},
+	}
 }
 
 func topicKey(am livechat.AgentMessage) string {

@@ -93,6 +93,9 @@ func testConversations(t *testing.T, s *sqlstore.Store) {
 	if c1.ID != c2.ID || c2.UserName != "A" || c1.RootMessageID != "" {
 		t.Fatalf("EnsureConversation must be idempotent: %+v %+v", c1, c2)
 	}
+	if c1.AIPaused {
+		t.Fatal("new conversations must start with ai_paused=false")
+	}
 	if _, err := s.ConversationByTopic(ctx, "", "om_x"); !errors.Is(err, livechat.ErrNotFound) {
 		t.Fatalf("want ErrNotFound, got %v", err)
 	}
@@ -473,5 +476,170 @@ func TestReadReactedColumnAlreadyExists(t *testing.T) {
 			}
 		}
 		check(t, pg, sqlstore.New(pg, sqlstore.Postgres))
+	}
+}
+
+func TestAIPaused(t *testing.T) {
+	ctx := context.Background()
+	for name, s := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			c, err := s.EnsureConversation(ctx, "user-ai", "AI")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.AIPaused {
+				t.Fatal("default ai_paused must be false")
+			}
+			if err := s.SetAIPaused(ctx, c.ID, true); err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.ConversationByID(ctx, c.ID)
+			if err != nil || !got.AIPaused {
+				t.Fatalf("paused: %+v %v", got, err)
+			}
+			if err := s.SetAIPaused(ctx, c.ID, false); err != nil {
+				t.Fatal(err)
+			}
+			got, err = s.ConversationByUser(ctx, "user-ai")
+			if err != nil || got.AIPaused {
+				t.Fatalf("resumed: %+v %v", got, err)
+			}
+			if err := s.SetAIPaused(ctx, "missing", true); !errors.Is(err, livechat.ErrNotFound) {
+				t.Fatalf("missing conversation: %v", err)
+			}
+
+			m := msg(c.ID, livechat.SenderAgent, "om_ai_card")
+			if _, err := s.InsertMessage(ctx, m); err != nil {
+				t.Fatal(err)
+			}
+			found, err := s.MessageByRemoteID(ctx, "om_ai_card")
+			if err != nil || found.ID != m.ID {
+				t.Fatalf("MessageByRemoteID: %+v %v", found, err)
+			}
+			if _, err := s.MessageByRemoteID(ctx, "om_missing"); !errors.Is(err, livechat.ErrNotFound) {
+				t.Fatalf("missing remote: %v", err)
+			}
+		})
+	}
+}
+
+func TestAIPausedMigrationIdempotent(t *testing.T) {
+	ctx := context.Background()
+	check := func(t *testing.T, db *sql.DB, s *sqlstore.Store) {
+		t.Helper()
+		if err := s.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Migrate(ctx); err != nil {
+			t.Fatalf("second migrate: %v", err)
+		}
+		c, err := s.EnsureConversation(ctx, "user-mig", "M")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.ConversationByID(ctx, c.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		paused := 0
+		if got.AIPaused {
+			paused = 1
+		}
+		if paused != 0 {
+			t.Fatalf("ai_paused default = %d", paused)
+		}
+
+		// Host already added the column, library has not recorded version 3.
+		if _, err := db.ExecContext(ctx, `DELETE FROM livechat_schema_migrations WHERE version = 3`); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Migrate(ctx); err != nil {
+			t.Fatalf("migrate with ai_paused already present: %v", err)
+		}
+		var n int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM livechat_schema_migrations WHERE version = 3`).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("version 3 recorded = %d, %v", n, err)
+		}
+		if err := s.Migrate(ctx); err != nil {
+			t.Fatalf("migrate after recording version 3: %v", err)
+		}
+	}
+
+	db, err := sqlstore.OpenSQLite(filepath.Join(t.TempDir(), "livechat.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	check(t, db, sqlstore.New(db, sqlstore.SQLite))
+
+	if dsn := os.Getenv("LIVECHAT_TEST_POSTGRES_URL"); dsn != "" {
+		pg, err := sql.Open("pgx", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { pg.Close() })
+		for _, tbl := range []string{"livechat_messages", "livechat_conversations", "livechat_settings", "livechat_schema_migrations"} {
+			if _, err := pg.Exec("DROP TABLE IF EXISTS " + tbl + " CASCADE"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check(t, pg, sqlstore.New(pg, sqlstore.Postgres))
+	}
+}
+
+func TestAIPausedOnExistingSchema(t *testing.T) {
+	ctx := context.Background()
+	check := func(t *testing.T, db *sql.DB, d sqlstore.Dialect) {
+		t.Helper()
+		s := sqlstore.New(db, d)
+		if err := s.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		c, err := s.EnsureConversation(ctx, "user-old", "Old")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Simulate a database that ran 0001/0002 before ai_paused existed:
+		// drop the recorded version and the column, then migrate again.
+		if _, err := db.ExecContext(ctx, `DELETE FROM livechat_schema_migrations WHERE version = 3`); err != nil {
+			t.Fatal(err)
+		}
+		if d == sqlstore.Postgres {
+			if _, err := db.ExecContext(ctx, `ALTER TABLE livechat_conversations DROP COLUMN IF EXISTS ai_paused`); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if _, err := db.ExecContext(ctx, `ALTER TABLE livechat_conversations DROP COLUMN ai_paused`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.Migrate(ctx); err != nil {
+			t.Fatalf("migrate onto existing db: %v", err)
+		}
+		got, err := s.ConversationByID(ctx, c.ID)
+		if err != nil || got.AIPaused {
+			t.Fatalf("existing row after adding ai_paused: %+v %v", got, err)
+		}
+	}
+
+	db, err := sqlstore.OpenSQLite(filepath.Join(t.TempDir(), "livechat.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	check(t, db, sqlstore.SQLite)
+
+	if dsn := os.Getenv("LIVECHAT_TEST_POSTGRES_URL"); dsn != "" {
+		pg, err := sql.Open("pgx", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { pg.Close() })
+		for _, tbl := range []string{"livechat_messages", "livechat_conversations", "livechat_settings", "livechat_schema_migrations"} {
+			if _, err := pg.Exec("DROP TABLE IF EXISTS " + tbl + " CASCADE"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check(t, pg, sqlstore.Postgres)
 	}
 }

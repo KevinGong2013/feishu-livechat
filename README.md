@@ -43,7 +43,7 @@ feishu-livechat init
 
 1. 在[飞书开放平台](https://open.feishu.cn/app)创建**企业自建应用**，开启**机器人**能力。
 2. 开通权限：`im:message`、`im:message:send_as_bot`、`im:message.group_at_msg:readonly`、`im:resource`、`im:chat`。
-3. 「事件与回调」选择**使用长连接接收事件**，添加 `im.message.receive_v1` 和 `im.message.recalled_v1`。
+3. 「事件与回调」选择**使用长连接接收事件**，添加 `im.message.receive_v1` 和 `im.message.recalled_v1`；在**回调配置**里加上 `card.action.trigger`（AI 自动回复卡片上的撤回 / 暂停按钮需要它）。
 4. 创建版本并发布。
 5. `FEISHU_APP_ID=… FEISHU_APP_SECRET=… feishu-livechat setup -name 在线客服`：创建话题群（机器人是群主），打印 chat_id 和入群链接。入群链接过期后用 `setup -chat oc_xxx` 重新生成。
 
@@ -88,6 +88,10 @@ docker run -d -p 8080:8080 -v livechat:/data \
 | `LISTEN_ADDR` | 默认 `:8080` |
 | `LIVECHAT_ALLOWED_ORIGINS` | 允许跨域调用的网站，逗号分隔；`*` 表示任意 |
 | `LIVECHAT_DEMO` | `1` 时在 `/` 提供一个演示聊天页 |
+| `LIVECHAT_GROK_WEBHOOK_URL` | 用户消息送达飞书后，把事件 POST 到这个 URL。未设置时再读 `LIVECHAT_WEBHOOK_URL` |
+| `LIVECHAT_WEBHOOK_URL` | `LIVECHAT_GROK_WEBHOOK_URL` 的别名 |
+| `LIVECHAT_WEBHOOK_SECRET` | Webhook HMAC-SHA256 密钥；设置了 Webhook URL 时必填 |
+| `LIVECHAT_BOT_TOKEN` | Bot API 的 Bearer token。未设置时 `/bot/` 一律返回 401 |
 
 ### 4. 网站后端给登录用户签 token
 
@@ -182,7 +186,7 @@ wx.onSocketMessage((res) => {
 嵌进已有的 Go 服务时，飞书应用不写在环境变量里，而是在**运营管理页面扫码接入**：配置存进数据库（App Secret 由宿主加密），接入或更换应用都即时生效，不用重启。
 
 ```go
-store := sqlstore.New(db, sqlstore.Postgres) // 建表 SQL 在 sqlstore/migrations/，也可以直接调用 store.Migrate(ctx)
+store := sqlstore.New(db, sqlstore.Postgres) // 建表 SQL 在 sqlstore/migrations/（含可重复执行的 ai_paused 迁移），也可以直接调用 store.Migrate(ctx)
 
 // 飞书配置存在 livechat_settings 表里，用宿主自己的加密（实现 feishu.Sealer）封装
 rt, _ := feishu.NewRuntime(feishu.RuntimeConfig{Settings: feishu.KVSettings(store, mySealer)})
@@ -228,6 +232,48 @@ mux.Handle("/api/v1/admin/support/", requireAdmin(rt.AdminHandler("/api/v1/admin
 | `POST /join-link` `{"validity"}` | 生成新的客服入群链接（`week` / `year` / `permanently`） |
 
 扫码确认后，Runtime 会创建话题群（机器人是群主，扫码的管理员自动进群），保存配置，并切换到新应用。重新扫码就是更换应用：用户下一条消息会在新群里开新话题。
+
+## Grok Bot 自动回复
+
+用户消息成功发到飞书话题后，如果该会话没有暂停 AI（`ai_paused=false`），独立服务会异步 POST 一条 JSON 事件到 Webhook。回调失败或超时不会影响用户发送。
+
+Webhook 请求头：
+
+```
+Content-Type: application/json
+X-Livechat-Signature: sha256=<hex(HMAC-SHA256(secret, raw body))>
+```
+
+事件体示例：
+
+```json
+{"event":"user.message","conversation_id":"0192…","user_id":"u1","user_name":"张三","ai_paused":false,"online":true,
+ "message":{"id":"0192…","sender":"user","status":"sent","blocks":[{"type":"text","text":"你好"}],"created_at":1760000000000}}
+```
+
+Bot 用 `LIVECHAT_BOT_TOKEN` 调用下面的接口（路径前缀 `/bot`，不走用户 JWT）：
+
+| 接口 | 说明 |
+|---|---|
+| `GET /bot/sessions/{id}` | 会话元数据（含 `ai_paused`）和最近消息。`{id}` 可以是 conversation id 或 user id |
+| `POST /bot/sessions/{id}/replies` `{"text"}` | 写入 AI 回复：入库、经 SSE `GET /events` 和 WebSocket `GET /ws` 推给用户，并在飞书话题里发一张标题为「AI 自动回复」的卡片，卡片 `message_id` 记入 `messages.remote_id` |
+
+`POST …/replies` 在会话不存在时返回 404；在 `ai_paused=true` 时返回 **409** `{"error":"ai paused"}`，不会落库也不会发卡片。
+
+卡片上有两个按钮：
+
+- 「撤回」：走现有的撤回逻辑，用户端 SSE / WebSocket 会收到 `recalled: true`，卡片原地改成已撤回并去掉撤回按钮。
+- 「暂停本会话 AI」/「恢复本会话 AI」：切换该会话的 `ai_paused`，并原地更新按钮文案。
+
+客服在话题里 **@机器人** 回复用户后，该会话会自动 `ai_paused=true`，AI 不再自动回复，直到卡片上恢复或调用方把暂停关掉。已有库接入时，实现可选接口 `livechat.AIPauseStore`（`sqlstore` 已实现），并在 `livechat.Config.OnUserMessage` 里自行处理用户消息即可。`sqlstore` 的 `0003_ai_paused` 迁移在 SQLite 和 Postgres 上都可以重复执行。
+
+嵌入时挂上 Bot API：
+
+```go
+mux.Handle("/bot/", bridge.BotHandler(livechat.BotHandlerOptions{BasePath: "/bot", Token: botToken}))
+```
+
+已创建过的飞书应用需要在开发者后台补上回调 `card.action.trigger`，并确认「回调配置」同样使用长连接。
 
 ## 限制和注意事项
 

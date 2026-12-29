@@ -74,8 +74,16 @@ type Conversation struct {
 	// UserReadID is the newest message id the user has seen; agent messages
 	// after it are unread.
 	UserReadID string
-	CreatedAt  time.Time
+	// AIPaused is true when AI auto-reply is paused for this conversation
+	// (a human agent replied with @bot, or someone pressed 「暂停本会话 AI」
+	// on an AI card). Default false.
+	AIPaused  bool
+	CreatedAt time.Time
 }
+
+// Session is the conversation a user has with support. Existing APIs keep
+// the Conversation name; Session is an alias used by the bot API.
+type Session = Conversation
 
 // Topic returns the conversation's topic.
 func (c *Conversation) Topic() Topic {

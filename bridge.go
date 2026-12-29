@@ -33,6 +33,24 @@ var (
 	// reaction cannot be added and must not be retried. Feishu reports this
 	// as 231003 or 230110.
 	ErrMessageGone = errors.New("livechat: remote message is gone")
+	// ErrAIPaused: SendAgentText refused the reply because the conversation
+	// has ai_paused set. Resume from the Feishu card or Bridge.SetAIPaused.
+	ErrAIPaused = errors.New("livechat: AI auto-reply is paused for this session")
+	// ErrNoTopic: the conversation exists but the user's first message has
+	// not opened a Feishu topic yet.
+	ErrNoTopic = errors.New("livechat: conversation has no topic yet")
+	// ErrAIPauseUnsupported: the Store cannot persist ai_paused.
+	ErrAIPauseUnsupported = errors.New("livechat: store cannot persist ai_paused")
+)
+
+// AIAgentID is the AgentID stored on AI auto-reply messages.
+const AIAgentID = "ai"
+
+const (
+	// CardActionRecall is the 「撤回」 button on an AI auto-reply card.
+	CardActionRecall = "recall"
+	// CardActionToggleAI is the pause/resume button on an AI auto-reply card.
+	CardActionToggleAI = "toggle_ai"
 )
 
 const (
@@ -54,6 +72,11 @@ type Config struct {
 	// open; use it to reach users who are away (Web Push, email, an in-app
 	// inbox). Optional.
 	OnAgentMessage func(ctx context.Context, userID string, m *Message, online bool)
+
+	// OnUserMessage runs in the background after a user's text or image was
+	// delivered to Feishu, unless the conversation has AIPaused set. It
+	// never delays or fails the user's send. Optional.
+	OnUserMessage func(ctx context.Context, ev UserMessageEvent)
 
 	Logger        *slog.Logger
 	MaxTextRunes  int
@@ -194,6 +217,52 @@ func (b *Bridge) deliver(ctx context.Context, u User, conv *Conversation, m *Mes
 		b.log.Error("livechat: record delivery", "message", m.ID, "err", err)
 	}
 	b.hub.publish(u.ID, m)
+	if m.Status == StatusSent {
+		b.notifyUserMessage(ctx, u, conv.ID, m)
+	}
+}
+
+// UserMessageEvent is a user text or image that reached Feishu.
+type UserMessageEvent struct {
+	User         User
+	Conversation *Conversation
+	Message      *Message
+	Online       bool
+}
+
+// onUserMessageTimeout bounds one OnUserMessage callback, webhook included.
+const onUserMessageTimeout = 15 * time.Second
+
+func (b *Bridge) notifyUserMessage(parent context.Context, u User, convID string, m *Message) {
+	if b.cfg.OnUserMessage == nil {
+		return
+	}
+	msg := *m
+	go b.runUserMessage(parent, u, convID, &msg)
+}
+
+func (b *Bridge) runUserMessage(parent context.Context, u User, convID string, m *Message) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			b.log.Error("livechat: OnUserMessage panic", "conversation", convID, "panic", rec)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), onUserMessageTimeout)
+	defer cancel()
+	conv, err := b.cfg.Store.ConversationByID(ctx, convID)
+	if err != nil {
+		b.log.Warn("livechat: OnUserMessage conversation", "conversation", convID, "err", err)
+		return
+	}
+	if conv.AIPaused {
+		return
+	}
+	b.cfg.OnUserMessage(ctx, UserMessageEvent{
+		User:         u,
+		Conversation: conv,
+		Message:      m,
+		Online:       b.hub.online(u.ID),
+	})
 }
 
 // postToTopic posts into the user's topic. If the post fails because the
@@ -275,6 +344,11 @@ func (b *Bridge) HandleAgentMessage(ctx context.Context, am AgentMessage) error 
 		t := conv.Topic()
 		t.ThreadID = am.ThreadID
 		_, _ = b.cfg.Store.SetTopic(ctx, conv.ID, conv.RootMessageID, t)
+	}
+	// A human @bot reply takes the conversation over: AI auto-reply stops
+	// until someone resumes it from the card or SetAIPaused.
+	if err := b.pauseAI(ctx, conv.ID); err != nil {
+		b.log.Warn("livechat: pause AI after human reply", "conversation", conv.ID, "err", err)
 	}
 
 	m := newMessage(conv.ID, SenderAgent, StatusSent)
@@ -479,6 +553,201 @@ func (b *Bridge) Available() bool {
 // Online reports whether the user has a page subscribed in this process.
 func (b *Bridge) Online(userID string) bool {
 	return b.hub.online(userID)
+}
+
+// SetAIPaused pauses or resumes AI auto-reply for a conversation.
+func (b *Bridge) SetAIPaused(ctx context.Context, conversationID string, paused bool) error {
+	s, ok := b.cfg.Store.(AIPauseStore)
+	if !ok {
+		return ErrAIPauseUnsupported
+	}
+	return s.SetAIPaused(ctx, conversationID, paused)
+}
+
+func (b *Bridge) pauseAI(ctx context.Context, conversationID string) error {
+	s, ok := b.cfg.Store.(AIPauseStore)
+	if !ok {
+		return nil
+	}
+	return s.SetAIPaused(ctx, conversationID, true)
+}
+
+// Conversation looks up a session by conversation id, then by user id.
+func (b *Bridge) Conversation(ctx context.Context, id string) (*Conversation, error) {
+	c, err := b.cfg.Store.ConversationByID(ctx, id)
+	if err == nil || !errors.Is(err, ErrNotFound) {
+		return c, err
+	}
+	return b.cfg.Store.ConversationByUser(ctx, id)
+}
+
+// SessionHistory returns the conversation and a page of its messages.
+func (b *Bridge) SessionHistory(ctx context.Context, id string, q Query) (*Conversation, []*Message, bool, error) {
+	if q.Limit <= 0 {
+		q.Limit = defaultPageSize
+	}
+	if q.Limit > maxPageSize {
+		q.Limit = maxPageSize
+	}
+	conv, err := b.Conversation(ctx, id)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	msgs, more, err := b.cfg.Store.ListMessages(ctx, conv.ID, q)
+	return conv, msgs, more, err
+}
+
+// SendAgentText stores an AI auto-reply, pushes it to the user's SSE and
+// WebSocket clients, and posts an 「AI 自动回复」 card into the Feishu topic.
+//
+// If the conversation does not exist, it returns ErrNotFound. If AIPaused
+// is set, it returns ErrAIPaused and stores nothing. The Feishu card's
+// message_id is saved as the message RemoteID so a later recall (from the
+// card or from Feishu) can hide the client message.
+func (b *Bridge) SendAgentText(ctx context.Context, conversationID, text string) (*Message, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil, ErrEmptyMessage
+	}
+	if utf8.RuneCountInString(text) > b.cfg.MaxTextRunes {
+		return nil, ErrTooLong
+	}
+	if !b.Available() {
+		return nil, ErrUnavailable
+	}
+	conv, err := b.Conversation(ctx, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	if conv.AIPaused {
+		return nil, ErrAIPaused
+	}
+	if conv.RootMessageID == "" {
+		return nil, ErrNoTopic
+	}
+
+	m := newMessage(conv.ID, SenderAgent, StatusSending)
+	m.AgentID = AIAgentID
+	m.Blocks = []Block{{Type: BlockText, Text: text}}
+	if _, err := b.cfg.Store.InsertMessage(ctx, m); err != nil {
+		return nil, err
+	}
+	b.hub.publish(conv.UserID, m)
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deliverTimeout)
+	defer cancel()
+	remoteID, err := b.postAIReply(ctx, conv, m, text)
+	m.Status, m.RemoteID = StatusSent, remoteID
+	if err != nil {
+		b.log.Error("livechat: post AI reply", "conversation", conv.ID, "message", m.ID, "err", err)
+		m.Status, m.RemoteID = StatusFailed, ""
+	}
+	if err := b.cfg.Store.UpdateDelivery(ctx, m.ID, m.Status, m.RemoteID); err != nil {
+		b.log.Error("livechat: record AI delivery", "message", m.ID, "err", err)
+	}
+	b.hub.publish(conv.UserID, m)
+	return m, nil
+}
+
+func (b *Bridge) postAIReply(ctx context.Context, conv *Conversation, m *Message, text string) (string, error) {
+	card := AIReplyCard{ConversationID: conv.ID, Text: text, AIPaused: conv.AIPaused}
+	if p, ok := b.cfg.Backend.(AICardPoster); ok {
+		return p.PostAIReplyCard(ctx, conv.Topic(), card, m.ID)
+	}
+	return b.cfg.Backend.PostText(ctx, conv.Topic(), text, m.ID)
+}
+
+// CardAction is a button press on an 「AI 自动回复」 card.
+type CardAction struct {
+	RemoteID       string
+	Action         string
+	ConversationID string
+}
+
+// CardActionResult is the card state after handling a button press.
+type CardActionResult struct {
+	ConversationID string
+	Text           string
+	AIPaused       bool
+	Recalled       bool
+}
+
+// CardActor is implemented by Bridge so the Feishu listener can handle
+// card.action.trigger without expanding the original Sink interface.
+type CardActor interface {
+	HandleCardAction(ctx context.Context, a CardAction) (*CardActionResult, error)
+}
+
+// HandleCardAction runs 「撤回」 or 「暂停/恢复本会话 AI」 for an AI card.
+// Recall reuses HandleRecall so SSE and WebSocket clients hide the message.
+func (b *Bridge) HandleCardAction(ctx context.Context, a CardAction) (*CardActionResult, error) {
+	msg, conv, err := b.cardMessage(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	text := messageText(msg)
+	switch a.Action {
+	case CardActionRecall:
+		if err := b.HandleRecall(ctx, a.RemoteID); err != nil {
+			return nil, err
+		}
+		msg.Recalled = true
+	case CardActionToggleAI:
+		if err := b.SetAIPaused(ctx, conv.ID, !conv.AIPaused); err != nil {
+			return nil, err
+		}
+		conv.AIPaused = !conv.AIPaused
+	default:
+		return nil, fmt.Errorf("livechat: unknown card action %q", a.Action)
+	}
+	if fresh, err := b.cfg.Store.ConversationByID(ctx, conv.ID); err == nil {
+		conv = fresh
+	}
+	return &CardActionResult{
+		ConversationID: conv.ID,
+		Text:           text,
+		AIPaused:       conv.AIPaused,
+		Recalled:       msg.Recalled,
+	}, nil
+}
+
+func (b *Bridge) cardMessage(ctx context.Context, a CardAction) (*Message, *Conversation, error) {
+	var msg *Message
+	if lookup, ok := b.cfg.Store.(RemoteMessageStore); ok && a.RemoteID != "" {
+		m, err := lookup.MessageByRemoteID(ctx, a.RemoteID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, nil, err
+		}
+		msg = m
+	}
+	convID := a.ConversationID
+	if msg != nil {
+		convID = msg.ConversationID
+	}
+	if convID == "" {
+		return nil, nil, ErrNotFound
+	}
+	conv, err := b.cfg.Store.ConversationByID(ctx, convID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if msg == nil {
+		msg = &Message{ConversationID: conv.ID, RemoteID: a.RemoteID}
+	}
+	return msg, conv, nil
+}
+
+func messageText(m *Message) string {
+	if m == nil {
+		return ""
+	}
+	var parts []string
+	for _, bl := range m.Blocks {
+		if bl.Type == BlockText && bl.Text != "" {
+			parts = append(parts, bl.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
 }
 
 func newMessage(convID string, s Sender, st Status) *Message {
