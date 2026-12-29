@@ -16,6 +16,8 @@ import (
 	livechat "github.com/KevinGong2013/feishu-livechat"
 )
 
+var errNoUser = errors.New("no user")
+
 func newServer(t *testing.T) (*env, *httptest.Server) {
 	t.Helper()
 	e := newEnv(t)
@@ -25,7 +27,10 @@ func newServer(t *testing.T) (*env, *httptest.Server) {
 		Authenticate: func(r *http.Request) (livechat.User, error) {
 			id := r.Header.Get("X-Test-User")
 			if id == "" {
-				return livechat.User{}, errors.New("no user")
+				id = r.URL.Query().Get("user")
+			}
+			if id == "" {
+				return livechat.User{}, errNoUser
 			}
 			return livechat.User{ID: id, Name: id}, nil
 		},

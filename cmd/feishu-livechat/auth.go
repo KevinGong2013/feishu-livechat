@@ -29,6 +29,11 @@ func jwtAuthenticator(secret []byte) func(*http.Request) (livechat.User, error) 
 	return func(r *http.Request) (livechat.User, error) {
 		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok || tok == "" {
+			// wx.connectSocket and EventSource often cannot set headers;
+			// accept the same JWT as ?token=.
+			tok = strings.TrimSpace(r.URL.Query().Get("token"))
+		}
+		if tok == "" {
 			return livechat.User{}, errors.New("missing bearer token")
 		}
 		var c userClaims

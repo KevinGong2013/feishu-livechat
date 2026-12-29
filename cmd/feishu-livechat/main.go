@@ -190,10 +190,11 @@ func serve(ctx context.Context) error {
 	// restarts and work across instances without another setting.
 	signing := sha256.Sum256(append([]byte("feishu-livechat image urls\n"), secret...))
 	api := bridge.Handler(livechat.HandlerOptions{
-		BasePath:     "/api",
-		SigningKey:   signing[:],
-		Authenticate: jwtAuthenticator(secret),
-		AgentName:    store.AgentNames("客服 %02d"),
+		BasePath:       "/api",
+		SigningKey:     signing[:],
+		Authenticate:   jwtAuthenticator(secret),
+		AgentName:      store.AgentNames("客服 %02d"),
+		AllowedOrigins: splitOrigins(env("LIVECHAT_ALLOWED_ORIGINS", "")),
 	})
 	mux := http.NewServeMux()
 	mux.Handle("/api/", cors(api, env("LIVECHAT_ALLOWED_ORIGINS", "")))
@@ -247,15 +248,23 @@ func openDB(dataDir string) (*sql.DB, sqlstore.Dialect, error) {
 	return db, sqlstore.SQLite, err
 }
 
+func splitOrigins(origins string) []string {
+	var out []string
+	for _, o := range strings.Split(origins, ",") {
+		if o = strings.TrimSpace(strings.TrimSuffix(o, "/")); o != "" {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
 // cors lets pages on the listed origins ("*" for any) call the API. The API
 // authenticates with a bearer token, never cookies, so credentials are not
 // allowed.
 func cors(next http.Handler, origins string) http.Handler {
 	allowed := map[string]bool{}
-	for _, o := range strings.Split(origins, ",") {
-		if o = strings.TrimSpace(o); o != "" {
-			allowed[strings.TrimSuffix(o, "/")] = true
-		}
+	for _, o := range splitOrigins(origins) {
+		allowed[o] = true
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")

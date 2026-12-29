@@ -47,6 +47,14 @@ type HandlerOptions struct {
 	// cached; sqlstore.Store.AgentNames numbers agents in the order they
 	// first replied. Nil, or an empty result, leaves the name out.
 	AgentName func(ctx context.Context, agentID string) string
+
+	// AllowedOrigins lists browser Origins allowed to open GET /ws, in
+	// addition to same-origin requests, missing Origin, and WeChat Mini
+	// Program origins (*.servicewechat.com). "*" allows any Origin.
+	// Standalone, this is LIVECHAT_ALLOWED_ORIGINS. Empty means only the
+	// always-allowed cases above; set it when the chat page and the API
+	// are on different sites.
+	AllowedOrigins []string
 }
 
 // Handler serves the chat API:
@@ -58,6 +66,7 @@ type HandlerOptions struct {
 //	POST /read            {"message_id"}   mark read up to a message
 //	GET  /unread                           {"count"}
 //	GET  /events                           server-sent events, one "message" event per new or changed message
+//	GET  /ws                               WebSocket; same events as /events, JSON frames {"type","data"}
 //	GET  /files/{key}?exp=&sig=            images, authorized by the signature in the URL
 //
 // Messages are upserted by id on the client: a message first arrives as
@@ -86,6 +95,7 @@ func (b *Bridge) Handler(opts HandlerOptions) http.Handler {
 	mux.HandleFunc("POST /read", h.authed(h.markRead))
 	mux.HandleFunc("GET /unread", h.authed(h.unread))
 	mux.HandleFunc("GET /events", h.authed(h.events))
+	mux.HandleFunc("GET /ws", h.authed(h.websocket))
 	mux.HandleFunc("GET /files/{key...}", h.file)
 	if opts.BasePath == "" {
 		return mux

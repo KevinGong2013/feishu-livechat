@@ -41,9 +41,21 @@ func TestJWTAuthenticator(t *testing.T) {
 		return r
 	}
 
-	u, err := auth(req(sign(t, jwt.SigningMethodHS256, testSecret, claimsFor("u1", time.Hour))))
+	valid := sign(t, jwt.SigningMethodHS256, testSecret, claimsFor("u1", time.Hour))
+	u, err := auth(req(valid))
 	if err != nil || u.ID != "u1" || u.Name != "张三" || len(u.Fields) != 1 || len(u.Links) != 1 {
 		t.Fatalf("valid token: %+v %v", u, err)
+	}
+	q := httptest.NewRequest("GET", "/api/ws?token="+valid, nil)
+	u, err = auth(q)
+	if err != nil || u.ID != "u1" {
+		t.Fatalf("query token: %+v %v", u, err)
+	}
+	both := httptest.NewRequest("GET", "/api/ws?token=not-the-header", nil)
+	both.Header.Set("Authorization", "Bearer "+valid)
+	u, err = auth(both)
+	if err != nil || u.ID != "u1" {
+		t.Fatalf("header wins over query: %+v %v", u, err)
 	}
 	bad := map[string]string{
 		"missing":      "",

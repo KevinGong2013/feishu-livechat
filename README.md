@@ -8,7 +8,7 @@
 网站聊天窗 ──HTTP──► feishu-livechat ──飞书 Open API──► 客服话题群
     ▲                 │  第一次发消息：机器人发一张用户卡片（@所有人），开出这个用户的话题
     │                 │  之后的消息：都追加在同一个话题里
-    └──SSE 实时推送───┘◄── 长连接事件：话题里 @机器人 的回复转发给用户
+    └──SSE / WebSocket 实时推送───┘◄── 长连接事件：话题里 @机器人 的回复转发给用户
 ```
 
 ## 客服怎么用
@@ -91,7 +91,7 @@ docker run -d -p 8080:8080 -v livechat:/data \
 
 ### 4. 网站后端给登录用户签 token
 
-用 HS256 和 `LIVECHAT_JWT_SECRET` 签 JWT，交给前端聊天窗，放在 `Authorization: Bearer <token>` 里。
+用 HS256 和 `LIVECHAT_JWT_SECRET` 签 JWT，交给前端聊天窗，放在 `Authorization: Bearer <token>` 里。微信小程序的 `wx.connectSocket` 也可以把同一个 token 放在查询参数 `?token=` 里（`GET /events` 同样接受）。
 
 - `sub`：用户的稳定 ID（必填）
 - `exp`：过期时间（必填）
@@ -120,7 +120,7 @@ token = jwt.encode({"sub": user.id, "name": user.name,
 
 ## HTTP API
 
-所有接口都需要 `Authorization`，只有 `/files` 例外（它靠 URL 里的签名鉴权）。独立部署时路径前缀是 `/api`。
+所有接口都需要 `Authorization: Bearer <token>`，只有 `/files` 例外（它靠 URL 里的签名鉴权）。独立部署时路径前缀是 `/api`。`GET /events` 和 `GET /ws` 在没有 `Authorization` 时也接受 `?token=`（给不能自定义请求头的客户端）。
 
 | 接口 | 说明 |
 |---|---|
@@ -131,6 +131,7 @@ token = jwt.encode({"sub": user.id, "name": user.name,
 | `POST /read` `{"message_id"}` | 标记已读到某条消息。水位线前进后，异步给新读到的客服消息贴已读表情；接口不等待飞书，贴表情失败也不影响本次返回 |
 | `GET /unread` | 未读的客服回复数，`{"count": n}` |
 | `GET /events` | SSE：先发一个 `ready`，之后每条新消息或有变化的消息（发送成功/失败、撤回）都是一个 `message` 事件 |
+| `GET /ws` | WebSocket：与 `/events` 推送相同的实时事件，帧格式见下 |
 | `GET /files/{key}?exp=&sig=` | 图片，短期有效的签名链接 |
 
 每个用户每分钟最多发 20 条（`livechat.Config.MaxMessagesPerMinute`），超出返回 429：所有用户共用机器人在群里的发送频率额度，一个人刷屏会拖慢其他人。
@@ -146,8 +147,35 @@ token = jwt.encode({"sub": user.id, "name": user.name,
 - 前端按 `id` 合并消息：同一条消息会先以 `sending` 出现，再以 `sent` 或 `failed` 出现一次。
 - `id` 是 UUIDv7，可以直接按字符串排序。
 - `agent` 只出现在客服回复上，是给用户看的客服名（`HandlerOptions.AgentName`，内置的 `store.AgentNames` 按客服第一次回复的先后编号）；没配置时不返回。
-- SSE 断线重连后，请求 `GET /messages?after=<最新 id>` 补齐断线期间的消息。
-- `EventSource` 不能带请求头，所以要用 `fetch` 读取 SSE。写法见 `cmd/feishu-livechat/demo/index.html`。
+- SSE / WebSocket 断线重连后，请求 `GET /messages?after=<最新 id>` 补齐断线期间的消息。
+- `EventSource` 不能带请求头，所以要用 `fetch` 读取 SSE。写法见 `cmd/feishu-livechat/demo/index.html`。也可以用 `GET /events?token=`。
+
+### WebSocket（`GET /ws`）
+
+给微信小程序 `wx.connectSocket` 以及其它需要双向连接的客户端。鉴权与其它接口相同：优先 `Authorization: Bearer <token>`，否则读 `?token=`。握手成功后服务端立刻发一帧 `ready`，之后每条新消息或状态变化（发送成功/失败、撤回）发一帧 `message`。`data` 与 SSE 的 `data:` 以及 `GET /messages` 里的消息对象相同。
+
+```json
+{"type":"ready","data":{}}
+{"type":"message","data":{"id":"0192…","sender":"agent","status":"sent","blocks":[{"type":"text","text":"…"}],"created_at":1760000000000}}
+```
+
+撤回时同一条消息再推一次，`"recalled": true`，且不再带 `blocks` 内容。客户端应按 `id` 合并，并忽略未知的 `type`。服务端大约每 25 秒发一次 WebSocket ping，读超时 60 秒；对端应回复 pong（浏览器和小程序运行时会自动回复）。客户端不必发送业务帧。
+
+Origin：缺少 `Origin`、值为 `null`、微信小程序域名（`servicewechat.com` 及其子域）、与请求 Host 相同的浏览器 Origin 均接受。跨域页面把站点列入 `LIVECHAT_ALLOWED_ORIGINS`（嵌入时设 `HandlerOptions.AllowedOrigins`）。鉴权仍靠 token，不靠 Origin。
+
+小程序示例：
+
+```js
+wx.connectSocket({
+  url: "wss://support.example.com/api/ws",
+  header: { Authorization: "Bearer " + token },
+  // 若运行环境不便带头：url: "wss://support.example.com/api/ws?token=" + encodeURIComponent(token)
+});
+wx.onSocketMessage((res) => {
+  const frame = JSON.parse(res.data);
+  if (frame.type === "message") upsert(frame.data);
+});
+```
 
 ## 作为 Go 库嵌入
 
@@ -179,6 +207,7 @@ mux.Handle("/api/v1/support/", bridge.Handler(livechat.HandlerOptions{
 		u := currentUser(r) // 你自己的登录态
 		return livechat.User{ID: u.ID, Name: u.Name, Fields: …, Links: …}, nil
 	},
+	AllowedOrigins: []string{"https://www.example.com"}, // 聊天页与 API 不同源时，供 GET /ws 校验 Origin
 	// 可选：客服回复上带的名字（消息的 agent 字段）。按客服第一次回复的先后编号，
 	// 用户能分清是哪位客服，又看不到真名
 	AgentName: store.AgentNames("客服 %02d"),
@@ -204,7 +233,7 @@ mux.Handle("/api/v1/admin/support/", requireAdmin(rt.AdminHandler("/api/v1/admin
 
 - **只转发文字和图片。** 手机飞书从相册直接发的图片是单独一条消息，带不了 @，所以不会转发。要和 @机器人 写在同一条消息里发。
 - **卡片的 @所有人** 需要机器人有 @所有人 的权限；`setup` 建的群里机器人是群主，没问题。第一次部署后，请确认客服确实收到了新话题的提醒。
-- **多实例部署：** 飞书的长连接事件每条只投递给其中一个实例；SSE 实时推送也只在本进程内。用户的页面如果连在另一个实例上，要等它重连补齐才能看到。单实例部署不受影响。跨实例推送（Redis）在路线图里。
+- **多实例部署：** 飞书的长连接事件每条只投递给其中一个实例；SSE / WebSocket 实时推送也只在本进程内。用户的页面如果连在另一个实例上，要等它重连补齐才能看到。单实例部署不受影响。跨实例推送（Redis）在路线图里。
 - 表情回执用的 `emoji_type` 可以通过 `feishu.Config` 修改：送达 `DeliveredEmoji` 默认 `DONE`，失败 `FailedEmoji` 默认 `CrossMark`，已读 `ReadEmoji` 默认 `Get`（留空也是 `Get`）。
 - 话题的根卡片永远不更新，所以不受飞书「卡片只能在 14 天内更新」的限制。
 
