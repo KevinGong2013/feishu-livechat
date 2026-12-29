@@ -24,6 +24,27 @@
 
 适合不是 Go 写的网站。Go 服务可以把它当库嵌进去，见[作为 Go 库嵌入](#作为-go-库嵌入)。
 
+### Docker + 网页初始化（推荐）
+
+不必先跑 CLI。启动容器后打开浏览器完成配置即可：
+
+```bash
+docker build -t feishu-livechat .
+docker run -d -p 8080:8080 -v livechat-data:/data --name livechat feishu-livechat
+```
+
+打开 [http://localhost:8080/admin](http://localhost:8080/admin)：
+
+1. 首次访问设置管理员密码（也可用环境变量 `LIVECHAT_ADMIN_PASSWORD`）。
+2. 按向导完成：飞书扫码或手动填写 App ID / Secret → 创建或选择话题群 → 生成 `LIVECHAT_JWT_SECRET` 与跨域 → 可选的 Grok Bot Webhook / Bot Token。
+3. 保存后立即生效，无需重启容器。配置写在数据卷的 `config.json`（权限 0600）。
+
+未完成配置时，`/healthz` 与 `/admin` 可用，`/api/*` 与 `/bot/*` 返回 503 JSON。`/admin/api/*` 需要登录后的 HttpOnly 会话 Cookie。
+
+可选：`-e LIVECHAT_ADMIN_PASSWORD=…` 固定管理员密码；`-e LIVECHAT_CONFIG_PATH=/data/config.json` 自定义配置文件路径。
+
+已有的 `feishu-livechat init` 与纯环境变量部署仍然有效，环境变量优先于 `config.json`。
+
 ### 1. 扫码初始化
 
 ```bash
@@ -66,24 +87,28 @@ feishu-livechat init
 feishu-livechat serve        # 读取 feishu-livechat.env
 ```
 
-或者用 Docker，把配置作为环境变量传入：
+或者用 Docker，把配置作为环境变量传入（与网页配置二选一或混用，环境变量优先）：
 
 ```bash
-docker run -d -p 8080:8080 -v livechat:/data \
+docker run -d -p 8080:8080 -v livechat-data:/data \
   -e FEISHU_APP_ID=cli_xxx -e FEISHU_APP_SECRET=xxx -e FEISHU_CHAT_ID=oc_xxx \
   -e LIVECHAT_JWT_SECRET="$(openssl rand -hex 32)" \
   -e LIVECHAT_ALLOWED_ORIGINS=https://www.example.com \
   feishu-livechat
 ```
 
+`serve` 在缺少飞书 / JWT 配置时也会启动，此时请打开 `/admin` 完成初始化。
+
 | 环境变量 | 说明 |
 |---|---|
-| `FEISHU_APP_ID` / `FEISHU_APP_SECRET` | 自建应用凭证（必填） |
-| `FEISHU_CHAT_ID` | 客服话题群的 chat id（必填） |
+| `FEISHU_APP_ID` / `FEISHU_APP_SECRET` | 自建应用凭证（网页配置完成前可空） |
+| `FEISHU_CHAT_ID` | 客服话题群的 chat id（网页配置完成前可空） |
 | `FEISHU_LARK` | `1` 表示使用 Lark 国际版（open.larksuite.com） |
 | `FEISHU_CARD_HINT` | 用户卡片底部的提示文字 |
-| `LIVECHAT_JWT_SECRET` | 网站后端签发用户 token 的密钥，至少 32 字节（必填） |
+| `LIVECHAT_JWT_SECRET` | 网站后端签发用户 token 的密钥，至少 32 字节（网页配置完成前可空） |
 | `LIVECHAT_DATA_DIR` | 数据目录，SQLite 数据库和图片都放在这里，默认 `./data`（镜像里是 `/data`） |
+| `LIVECHAT_CONFIG_PATH` | 网页配置文件路径，默认 `<data-dir>/config.json` |
+| `LIVECHAT_ADMIN_PASSWORD` | `/admin` 登录密码。未设置且尚未保存密码哈希时，首次打开 `/admin` 会要求设置 |
 | `DATABASE_URL` | 设置为 `postgres://…` 时改用 Postgres；留空用 SQLite |
 | `LISTEN_ADDR` | 默认 `:8080` |
 | `LIVECHAT_ALLOWED_ORIGINS` | 允许跨域调用的网站，逗号分隔；`*` 表示任意 |
@@ -297,7 +322,7 @@ LIVECHAT_TEST_POSTGRES_URL=postgres://postgres:postgres@localhost:5432/livechat_
 - `feishu`：飞书后端、消息解析、长连接、建群
 - `sqlstore`：SQLite / Postgres 存储
 - `localblob`：本地磁盘图片存储
-- `cmd/feishu-livechat`：独立服务
+- `cmd/feishu-livechat`：独立服务（含 `/admin` 网页初始化）
 
 ## 路线图
 

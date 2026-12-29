@@ -1,3 +1,8 @@
 .git
 data
 *.db
+*.db-shm
+*.db-wal
+feishu-livechat.env
+config.json
+admin.json

@@ -54,6 +54,9 @@ type Config struct {
 	// MaxImageBytes caps images downloaded from agents. Default 20 MiB.
 	MaxImageBytes int64
 	Logger        *slog.Logger
+	// OnState, if set, receives long-connection state changes from Listen:
+	// connecting, connected, disconnected, or an error with state "".
+	OnState func(state string, err error)
 }
 
 // Client talks to the 飞书 Open API as the bot.
@@ -104,9 +107,10 @@ func New(cfg Config) (*Client, error) {
 		opts = append(opts, lark.WithOpenBaseUrl(lark.LarkBaseUrl))
 	}
 	return &Client{
-		cfg: cfg,
-		api: lark.NewClient(cfg.AppID, cfg.AppSecret, opts...),
-		log: cfg.Logger,
+		cfg:     cfg,
+		api:     lark.NewClient(cfg.AppID, cfg.AppSecret, opts...),
+		log:     cfg.Logger,
+		onState: cfg.OnState,
 	}, nil
 }
 

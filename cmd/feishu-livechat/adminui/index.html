@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>feishu-livechat 管理</title>
+<style>
+  :root {
+    --bg: #f4f6f8; --card: #fff; --text: #1f2329; --muted: #646a73;
+    --border: #dee0e3; --accent: #3370ff; --accent-text: #fff;
+    --ok: #2ea121; --warn: #d83931; --chip: #eef3ff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141414; --card: #1f1f1f; --text: #e8e8e8; --muted: #8a8a8a;
+      --border: #333; --accent: #4c7dff; --chip: #243044;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  p, label { color: var(--muted); }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-top: 16px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .grow { flex: 1; min-width: 180px; }
+  input, select, button, textarea { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+  input, select { width: 100%; }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  button:disabled { opacity: .55; cursor: default; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .err { color: var(--warn); min-height: 18px; }
+  .ok { color: var(--ok); }
+  .steps { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+  .steps button { background: var(--chip); border-color: transparent; }
+  .steps button.active { background: var(--accent); color: var(--accent-text); }
+  .status { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+  .pill { background: var(--chip); border-radius: 8px; padding: 8px 10px; }
+  .pill b { display: block; font-size: 12px; color: var(--muted); font-weight: 600; }
+  img.qr { width: 220px; height: 220px; background: #fff; border-radius: 8px; }
+  .hidden { display: none; }
+  fieldset { border: 1px solid var(--border); border-radius: 8px; margin: 0 0 12px; }
+  legend { padding: 0 6px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>feishu-livechat</h1>
+  <p class="muted">独立部署的网页初始化与配置管理。保存后立即生效，无需重启。</p>
+  <div id="msg" class="err"></div>
+
+  <section id="gate" class="card hidden">
+    <h2 id="gate-title">登录</h2>
+    <p id="gate-help" class="muted"></p>
+    <form id="gate-form">
+      <label>管理员密码</label>
+      <input id="password" type="password" autocomplete="current-password">
+      <div class="row" style="margin-top:12px">
+        <button class="primary" id="gate-btn" type="submit">继续</button>
+      </div>
+    </form>
+  </section>
+
+  <section id="app" class="hidden">
+    <div class="card">
+      <div class="row">
+        <h2 class="grow" style="margin:0">运行状态</h2>
+        <button id="logout">退出</button>
+      </div>
+      <div class="status" id="status" style="margin-top:12px"></div>
+    </div>
+
+    <div class="steps">
+      <button data-step="1" class="active">1 飞书应用</button>
+      <button data-step="2">2 话题群</button>
+      <button data-step="3">3 鉴权与跨域</button>
+      <button data-step="4">4 Grok Bot</button>
+    </div>
+
+    <section class="card step" data-step="1">
+      <h2>飞书应用配置</h2>
+      <fieldset>
+        <legend>扫码一键创建应用</legend>
+        <p class="muted">用飞书扫码，确认预填好的应用信息。成功后 App Secret 只保存在服务器上。</p>
+        <div class="row">
+          <input id="app-name" class="grow" value="在线客服" placeholder="应用名">
+          <button class="primary" id="qr-start">开始扫码</button>
+          <button id="qr-cancel">取消</button>
+        </div>
+        <div id="qr-box" class="hidden" style="margin-top:12px">
+          <img id="qr-img" class="qr" alt="飞书扫码">
+          <p><a id="qr-link" href="#" target="_blank" rel="noreferrer">在飞书中打开</a></p>
+          <p id="qr-state" class="muted"></p>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>或手动填写</legend>
+        <label>FEISHU_APP_ID</label>
+        <input id="app-id" autocomplete="off">
+        <label>FEISHU_APP_SECRET <span id="has-app-secret" class="muted"></span></label>
+        <input id="app-secret" type="password" placeholder="留空则保持现有密钥" autocomplete="new-password">
+        <label class="row" style="margin-top:8px"><input id="lark" type="checkbox" style="width:auto"> 使用 Lark 国际版</label>
+      </fieldset>
+      <button class="primary" id="save-app">保存应用配置</button>
+    </section>
+
+    <section class="card step hidden" data-step="2">
+      <h2>话题群配置</h2>
+      <fieldset>
+        <legend>创建新话题群</legend>
+        <div class="row">
+          <input id="group-name" class="grow" value="在线客服" placeholder="群名称">
+          <button class="primary" id="create-group">创建</button>
+        </div>
+        <p id="join-link" class="muted"></p>
+      </fieldset>
+      <fieldset>
+        <legend>或选择 / 填写已有群</legend>
+        <div class="row">
+          <select id="group-list" class="grow"><option value="">加载群列表…</option></select>
+          <button id="refresh-groups">刷新</button>
+        </div>
+        <label>FEISHU_CHAT_ID</label>
+        <input id="chat-id" placeholder="oc_xxx">
+      </fieldset>
+      <button class="primary" id="save-group">保存群配置</button>
+    </section>
+
+    <section class="card step hidden" data-step="3">
+      <h2>客户端鉴权与跨域</h2>
+      <label>LIVECHAT_JWT_SECRET <span id="has-jwt" class="muted"></span></label>
+      <div class="row">
+        <input id="jwt" class="grow" type="password" placeholder="至少 32 字节；留空则保持现有密钥" autocomplete="new-password">
+        <button id="gen-jwt">生成</button>
+      </div>
+      <label>LIVECHAT_ALLOWED_ORIGINS</label>
+      <input id="origins" placeholder="https://www.example.com,https://app.example.com">
+      <p class="muted">网站后端用该密钥签发用户 JWT。聊天页与 API 不同源时填写允许的 Origin。</p>
+      <button class="primary" id="save-jwt">保存</button>
+    </section>
+
+    <section class="card step hidden" data-step="4">
+      <h2>Grok Bot 自动回复</h2>
+      <p class="muted">可选。配置后，用户消息会 POST 到 Webhook，Bot 再用 Token 调用 /bot/ 接口回复。</p>
+      <label>LIVECHAT_WEBHOOK_URL</label>
+      <input id="webhook-url" placeholder="https://…">
+      <label>LIVECHAT_WEBHOOK_SECRET <span id="has-hook" class="muted"></span></label>
+      <div class="row">
+        <input id="webhook-secret" class="grow" type="password" placeholder="留空则保持现有密钥" autocomplete="new-password">
+        <button id="gen-hook">生成</button>
+      </div>
+      <label>LIVECHAT_BOT_TOKEN <span id="has-bot" class="muted"></span></label>
+      <div class="row">
+        <input id="bot-token" class="grow" type="password" placeholder="留空则保持现有 Token" autocomplete="new-password">
+        <button id="gen-bot">生成</button>
+      </div>
+      <button class="primary" id="save-bot">保存</button>
+    </section>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const msg = (t, ok) => { $("msg").textContent = t || ""; $("msg").className = ok ? "ok" : "err"; };
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { credentials: "same-origin", headers: { "Content-Type": "application/json" }, ...opts });
+  const text = await res.text();
+  let data = {};
+  try { data = text ? JSON.parse(text) : {}; } catch { data = { error: text }; }
+  if (!res.ok) {
+    const err = new Error(data.error || res.statusText);
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+function show(id, on) { $(id).classList.toggle("hidden", !on); }
+
+let pollTimer = 0;
+
+async function boot() {
+  const s = await api("/admin/api/session");
+  if (s.needs_bootstrap) {
+    show("gate", true); show("app", false);
+    $("gate-title").textContent = "设置管理员密码";
+    $("gate-help").textContent = "首次启动：请设置一个至少 8 位的管理员密码。密码会加密后保存在数据目录。";
+    $("gate-btn").textContent = "保存并进入";
+    $("gate-form").onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        await api("/admin/api/bootstrap", { method: "POST", body: JSON.stringify({ password: $("password").value }) });
+        await enter();
+      } catch (e) { msg(e.message === "password must be at least 8 characters" ? "密码至少 8 位" : e.message); }
+    };
+    return;
+  }
+  if (!s.authenticated) {
+    show("gate", true); show("app", false);
+    $("gate-title").textContent = "登录";
+    $("gate-help").textContent = s.env_password ? "使用 LIVECHAT_ADMIN_PASSWORD 登录。" : "请输入管理员密码。";
+    $("gate-btn").textContent = "登录";
+    $("gate-form").onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        await api("/admin/api/login", { method: "POST", body: JSON.stringify({ password: $("password").value }) });
+        await enter();
+      } catch (e) { msg(e.message === "invalid password" ? "密码不正确" : e.message); }
+    };
+    return;
+  }
+  await enter();
+}
+
+async function enter() {
+  show("gate", false); show("app", true); msg("");
+  await refresh();
+}
+
+async function refresh() {
+  const [st, cfg] = await Promise.all([api("/admin/api/status"), api("/admin/api/config")]);
+  $("status").innerHTML = [
+    ["配置", st.configured ? "已完成" : "未完成"],
+    ["飞书长连接", st.listener || "stopped"],
+    ["当前群", st.feishu_chat_id || "—"],
+    ["Webhook", st.webhook_enabled ? "已启用" : "未启用"],
+    ["Bot API", st.bot_api_enabled ? "已启用" : "未启用"],
+  ].map(([k,v]) => `<div class="pill"><b>${k}</b>${v}</div>`).join("");
+  if (st.config_error) msg(st.config_error.replace(/^not configured: /, "尚未配置："));
+  $("app-id").value = cfg.feishu_app_id || "";
+  $("lark").checked = !!cfg.feishu_lark;
+  $("chat-id").value = cfg.feishu_chat_id || "";
+  $("origins").value = cfg.livechat_allowed_origins || "";
+  $("webhook-url").value = cfg.livechat_webhook_url || "";
+  $("has-app-secret").textContent = cfg.has_feishu_app_secret ? "（已保存）" : "（未设置）";
+  $("has-jwt").textContent = cfg.has_livechat_jwt_secret ? "（已保存）" : "（未设置）";
+  $("has-hook").textContent = cfg.has_livechat_webhook_secret ? "（已保存）" : "（未设置）";
+  $("has-bot").textContent = cfg.has_livechat_bot_token ? "（已保存）" : "（未设置）";
+}
+
+async function save(partial) {
+  await api("/admin/api/config", { method: "PUT", body: JSON.stringify(partial) });
+  ["app-secret","jwt","webhook-secret","bot-token"].forEach(id => $(id).value = "");
+  await refresh();
+  msg("已保存并生效", true);
+}
+
+document.querySelectorAll(".steps button").forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll(".steps button").forEach(b => b.classList.toggle("active", b === btn));
+    document.querySelectorAll(".step").forEach(s => s.classList.toggle("hidden", s.dataset.step !== btn.dataset.step));
+    if (btn.dataset.step === "2") loadGroups();
+  };
+});
+
+$("logout").onclick = async () => { await api("/admin/api/logout", { method: "POST", body: "{}" }); location.reload(); };
+
+$("save-app").onclick = () => save({
+  feishu_app_id: $("app-id").value,
+  feishu_app_secret: $("app-secret").value,
+  feishu_lark: $("lark").checked,
+}).catch(e => msg(e.message));
+
+$("save-group").onclick = () => save({ feishu_chat_id: $("chat-id").value }).catch(e => msg(e.message));
+$("save-jwt").onclick = () => save({
+  livechat_jwt_secret: $("jwt").value,
+  livechat_allowed_origins: $("origins").value,
+}).catch(e => msg(e.message));
+$("save-bot").onclick = () => save({
+  livechat_webhook_url: $("webhook-url").value,
+  livechat_webhook_secret: $("webhook-secret").value,
+  livechat_bot_token: $("bot-token").value,
+}).catch(e => msg(e.message));
+
+async function gen(target) {
+  const { secret } = await api("/admin/api/generate-secret", { method: "POST", body: "{}" });
+  $(target).value = secret;
+  $(target).type = "text";
+}
+$("gen-jwt").onclick = () => gen("jwt").catch(e => msg(e.message));
+$("gen-hook").onclick = () => gen("webhook-secret").catch(e => msg(e.message));
+$("gen-bot").onclick = () => gen("bot-token").catch(e => msg(e.message));
+
+$("qr-start").onclick = async () => {
+  try {
+    const st = await api("/admin/api/feishu/register", { method: "POST", body: JSON.stringify({ app_name: $("app-name").value }) });
+    showQR(st);
+    pollRegister();
+  } catch (e) { msg(e.message); }
+};
+$("qr-cancel").onclick = async () => {
+  await api("/admin/api/feishu/register", { method: "DELETE" });
+  $("qr-box").classList.add("hidden");
+  clearTimeout(pollTimer);
+};
+
+function showQR(st) {
+  $("qr-box").classList.remove("hidden");
+  $("qr-state").textContent = st.state + (st.url ? "" : "");
+  if (st.url) {
+    $("qr-link").href = st.url;
+    $("qr-img").src = "/admin/api/feishu/register/qr.png?t=" + Date.now();
+  }
+}
+
+async function pollRegister() {
+  clearTimeout(pollTimer);
+  try {
+    const st = await api("/admin/api/feishu/register");
+    $("qr-state").textContent = st.state + (st.error ? "：" + st.error : "") + (st.app_id ? " " + st.app_id : "");
+    if (st.state === "waiting") {
+      $("qr-img").src = "/admin/api/feishu/register/qr.png?t=" + Date.now();
+      pollTimer = setTimeout(pollRegister, 1500);
+    } else if (st.state === "done") {
+      await refresh();
+      msg("应用已创建：" + st.app_id, true);
+    }
+  } catch (e) { msg(e.message); }
+}
+
+async function loadGroups() {
+  try {
+    const { groups } = await api("/admin/api/feishu/groups");
+    $("group-list").innerHTML = `<option value="">选择已有群</option>` + groups.map(g => `<option value="${g.chat_id}">${g.name || g.chat_id}</option>`).join("");
+  } catch (e) {
+    $("group-list").innerHTML = `<option value="">无法列出群（可手动填写 chat id）</option>`;
+  }
+}
+$("refresh-groups").onclick = loadGroups;
+$("group-list").onchange = () => { if ($("group-list").value) $("chat-id").value = $("group-list").value; };
+
+$("create-group").onclick = async () => {
+  try {
+    const g = await api("/admin/api/feishu/groups", { method: "POST", body: JSON.stringify({ name: $("group-name").value }) });
+    $("chat-id").value = g.chat_id;
+    $("join-link").textContent = g.join_link ? ("入群链接：" + g.join_link) : ("已创建 " + g.chat_id);
+    await refresh();
+    msg("话题群已创建", true);
+  } catch (e) { msg(e.message); }
+};
+
+boot().catch(e => msg(e.message));
+</script>
+</body>
+</html>
