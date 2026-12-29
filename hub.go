@@ -5,10 +5,11 @@ import (
 	"time"
 )
 
-// hub fans new and changed messages out to the user's open pages (the SSE
-// streams). It is per process: with several instances behind a load
-// balancer a page only hears about messages handled by its own instance
-// until it re-syncs, which the client does on every reconnect.
+// hub fans new and changed messages out to the user's open pages (SSE
+// streams and WebSocket connections). It is per process: with several
+// instances behind a load balancer a page only hears about messages
+// handled by its own instance until it re-syncs, which the client does
+// on every reconnect.
 type hub struct {
 	mu   sync.Mutex
 	subs map[string]map[chan *Message]struct{}
