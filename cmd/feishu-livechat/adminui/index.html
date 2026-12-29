@@ -22,6 +22,8 @@
   h1 { font-size: 22px; margin: 0 0 4px; }
   h2 { font-size: 16px; margin: 0 0 12px; }
   p, label { color: var(--muted); }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-top: 16px; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .grow { flex: 1; min-width: 180px; }
@@ -47,8 +49,11 @@
 </head>
 <body>
 <main>
-  <h1>feishu-livechat</h1>
-  <p class="muted">独立部署的网页初始化与配置管理。保存后立即生效，无需重启。</p>
+  <div class="row">
+    <h1 class="grow">feishu-livechat</h1>
+    <a href="/docs">对接文档</a>
+  </div>
+  <p class="muted">独立部署的网页初始化与配置管理。保存后立即生效，无需重启。对接说明见 <a href="/docs">/docs</a>。</p>
   <div id="msg" class="err"></div>
 
   <section id="gate" class="card hidden">

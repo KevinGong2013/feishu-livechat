@@ -33,13 +33,13 @@ docker build -t feishu-livechat .
 docker run -d -p 8080:8080 -v livechat-data:/data --name livechat feishu-livechat
 ```
 
-打开 [http://localhost:8080/admin](http://localhost:8080/admin)：
+打开 [http://localhost:8080/admin](http://localhost:8080/admin) 完成配置。对接当前部署时，打开 [http://localhost:8080/docs](http://localhost:8080/docs)（原始 Markdown：[http://localhost:8080/docs.md](http://localhost:8080/docs.md)）：页面会按本次访问地址填好 HTTP / WebSocket URL、小程序域名白名单和示例代码，且不展示任何密钥。
 
 1. 首次访问设置管理员密码（也可用环境变量 `LIVECHAT_ADMIN_PASSWORD`）。
 2. 按向导完成：飞书扫码或手动填写 App ID / Secret → 创建或选择话题群 → 生成 `LIVECHAT_JWT_SECRET` 与跨域 → 可选的 Grok Bot Webhook / Bot Token。
 3. 保存后立即生效，无需重启容器。配置写在数据卷的 `config.json`（权限 0600）。
 
-未完成配置时，`/healthz` 与 `/admin` 可用，`/api/*` 与 `/bot/*` 返回 503 JSON。`/admin/api/*` 需要登录后的 HttpOnly 会话 Cookie。
+未完成配置时，`/healthz`、`/admin`、`/docs` 与 `/docs.md` 可用，`/api/*` 与 `/bot/*` 返回 503 JSON。`/admin/api/*` 需要登录后的 HttpOnly 会话 Cookie。
 
 可选：`-e LIVECHAT_ADMIN_PASSWORD=…` 固定管理员密码；`-e LIVECHAT_CONFIG_PATH=/data/config.json` 自定义配置文件路径。
 
@@ -97,7 +97,7 @@ docker run -d -p 8080:8080 -v livechat-data:/data \
   feishu-livechat
 ```
 
-`serve` 在缺少飞书 / JWT 配置时也会启动，此时请打开 `/admin` 完成初始化。
+`serve` 在缺少飞书 / JWT 配置时也会启动，此时请打开 `/admin` 完成初始化。部署起来后访问 `/docs` 即可看到当前实例的小程序与服务端对接说明（`/docs.md` 为同一内容的 Markdown）。
 
 | 环境变量 | 说明 |
 |---|---|
@@ -322,7 +322,7 @@ LIVECHAT_TEST_POSTGRES_URL=postgres://postgres:postgres@localhost:5432/livechat_
 - `feishu`：飞书后端、消息解析、长连接、建群
 - `sqlstore`：SQLite / Postgres 存储
 - `localblob`：本地磁盘图片存储
-- `cmd/feishu-livechat`：独立服务（含 `/admin` 网页初始化）
+- `cmd/feishu-livechat`：独立服务（含 `/admin` 网页初始化与 `/docs` 对接文档）
 
 ## 路线图
 
