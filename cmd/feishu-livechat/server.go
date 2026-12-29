@@ -142,6 +142,8 @@ func (s *server) routes() http.Handler {
 	mux.Handle("/api/", http.HandlerFunc(s.serveAPI))
 	mux.Handle("/bot/", http.HandlerFunc(s.serveBot))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+	mux.HandleFunc("GET /docs", s.serveDocs)
+	mux.HandleFunc("GET /docs.md", s.serveDocsMarkdown)
 	if s.opts.demo {
 		sub, _ := fs.Sub(demoFS, "demo")
 		mux.Handle("GET /", http.FileServerFS(sub))
